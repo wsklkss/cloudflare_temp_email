@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import worker from '../../worker/src/worker';
 import { CONSTANTS } from '../../worker/src/constants';
 import mailApi from './mail-api';
+import { mailProcessingTestEnv } from './mail-processing';
 
 const testApi = new Hono<HonoCustomType>();
 testApi.post('/seed_mail', c => mailApi.seedMail(c.req.raw, c.env));
@@ -11,6 +12,16 @@ testApi.post('/expire_redeem_code', async c => {
   const { meta } = await c.env.DB.prepare("UPDATE redeem_codes SET expires_at = '2020-01-01T00:00:00.000Z' WHERE code = ?")
     .bind(code).run();
   return c.json({ updated: meta.changes });
+});
+testApi.get('/raw_mail_chunks', async c => {
+  const mailId = c.req.query('mail_id');
+  const chunkKey = c.req.query('chunk_key') ?? (mailId ? await c.env.DB.prepare(
+    'SELECT raw_chunk_key FROM raw_mails WHERE id = ?'
+  ).bind(mailId).first<string | null>('raw_chunk_key') : null);
+  const count = chunkKey ? await c.env.DB.prepare(
+    'SELECT COUNT(*) AS count FROM raw_mail_chunks WHERE chunk_key = ?'
+  ).bind(chunkKey).first<number>('count') : 0;
+  return c.json({ chunk_key: chunkKey, count });
 });
 testApi.get('/telegram_binding', async c => {
   const userId = c.req.query('userId');
@@ -30,16 +41,37 @@ const app = new Hono<HonoCustomType>();
 app.route('/__test', testApi);
 app.all('*', async c => {
   const passwordMode = c.req.header('x-test-address-password-mode');
-  const env = passwordMode ? {
+  const expiryMode = c.req.header('x-test-address-expiry-mode');
+  const env = {
     ...c.env,
-    ADDRESS_PASSWORD_LOGIN_ONLY: true,
-    ENABLE_ADDRESS_PASSWORD: passwordMode === 'password-only',
-  } : c.env;
+    ...(passwordMode ? {
+      ADDRESS_PASSWORD_LOGIN_ONLY: true,
+      ENABLE_ADDRESS_PASSWORD: passwordMode === 'password-only',
+    } : {}),
+    ...(expiryMode !== undefined ? {
+      ENABLE_ADDRESS_EXPIRY: expiryMode === 'enabled',
+    } : {}),
+  };
   const batchFailure = c.req.header('x-test-fail-db-batch');
   const kvFailure = c.req.header('x-test-fail-kv');
-  const DB = batchFailure ? {
-    prepare: c.env.DB.prepare.bind(c.env.DB),
-    batch: async () => {
+  const allowlistFailure = c.req.header('x-test-fail-ai-allowlist');
+  const mockedMailProvider = c.req.header('x-test-mail-processing-provider');
+  const DB = batchFailure || allowlistFailure || mockedMailProvider ? {
+    prepare(query: string) {
+      if ((allowlistFailure || mockedMailProvider) && query === 'SELECT value FROM settings WHERE key = ?') {
+        return { bind: (key: string) => {
+          if (key !== CONSTANTS.AI_EXTRACT_SETTINGS_KEY) return c.env.DB.prepare(query).bind(key);
+          return { first: async () => {
+            if (allowlistFailure === 'read') throw new Error('Injected AI allowlist read failure');
+            if (allowlistFailure === 'json') return '{invalid json';
+            return c.req.header('x-test-ai-allowlist') ?? null;
+          } };
+        } };
+      }
+      return c.env.DB.prepare(query);
+    },
+    batch: async (statements: D1PreparedStatement[]) => {
+      if (!batchFailure) return c.env.DB.batch(statements);
       if (batchFailure === 'throw') throw new Error('Injected database batch failure');
       return [{ success: false }];
     },
@@ -56,7 +88,11 @@ app.all('*', async c => {
       };
     },
   }) : c.env.KV;
-  const bindings = batchFailure || kvFailure ? { ...env, DB, KV } : env;
+  const sitePasswords = c.req.header('x-test-site-passwords');
+  const bindings = {
+    ...env, DB, KV, ...mailProcessingTestEnv(c.req.raw, env),
+    ...(sitePasswords !== undefined ? { PASSWORDS: JSON.parse(sitePasswords) } : {}),
+  };
   if (!c.req.header('x-test-await-background')) return worker.fetch(c.req.raw, bindings, c.executionCtx);
 
   const tasks: Promise<unknown>[] = [];

@@ -6,7 +6,32 @@
   <a href="CHANGELOG_EN.md">English</a>
 </p>
 
-## v1.14.0(main)
+## v1.15.0(main)
+
+### Features
+
+- feat: |邮箱| 摘要和翻译可选由后端读取原信（默认关闭）；两种模式共用可配置的模型输入上限，默认 24,000 字符。
+- feat: |邮箱| 邮件详情支持按需摘要和原地翻译，包括 HTML 邮件；生成摘要时仍可切回原文，切换桌面和移动阅读布局时恢复原文。使用 `ENABLE_MAIL_PROCESSING` 开启站点提供的 AI 服务（默认关闭），支持 Workers AI、OpenAI Chat Completions、OpenAI Responses 和 Claude Messages，共用现有 AI 地址白名单。翻译目标语言可在邮箱设置中选择（#1243、#1244）。
+- feat: |邮箱| 新增 `ENABLE_ADDRESS_EXPIRY` 开关（默认关闭 `false`），开启后支持在通过 API（`/api/new_address`、`/admin/new_address`）和 Web 界面创建邮箱时设置可选过期时间 `expiresAt`（默认永不过期），对单邮箱共享鉴权及单地址用户操作执行过期校验，并在 cron 中分批清理过期邮箱及关联数据；升级数据库 Schema 至 `v0.0.11`（需先升级数据库再开启开关；实际清理时间取决于 cron 调度与清理进度；关闭开关将暂停校验与清理但保留已保存的过期时间；已有部署升级需在管理后台 `Admin -> 快速设置 -> 数据库 -> 升级数据库 Schema` 执行迁移，若当前已在 `v0.0.10` 也可手动执行 `db/2026-11-18-address-expires-at.sql`）
+- feat: |邮件存储| 新增 `ENABLE_RAW_MAIL_CHUNKS`（默认关闭）：开启后，原文（或 gzip 压缩后）超过 1,000,000 字节的新邮件改为分片存入新表 `raw_mail_chunks`，避免超出 D1 单行 2MB 限制而无法保存；邮件记录与全部分片在同一批次写入，读取时按顺序还原，删除邮件、地址或定时清理时通过外键级联删除分片；小邮件及开关关闭时的新邮件保持原有存储格式，关闭开关后已分片的邮件仍可读取；数据库 Schema 升级至 `v0.0.12`，仅启用分片写入时需要迁移（`Admin -> 快速设置 -> 数据库 -> 升级数据库 Schema`，若当前已在 `v0.0.11` 也可手动执行 `db/2026-11-23-raw-mail-chunks.sql`；迁移前即使开启也按原方式写入）
+
+### Bug Fixes
+
+- fix: |Worker| 创建邮箱地址时若返回通用错误，Worker 日志会记录具体原因。
+- fix: |邮箱| 提高邮件摘要和翻译共用的请求超时和模型输出上限。
+- fix: |邮箱| 单一格式的邮件按原格式显示，避免纯文本邮件在暗色模式出现白底；仅当邮件同时带纯文本和 HTML 正文时显示切换按钮
+- fix: |邮箱| 补齐管理后台和用户邮箱列表中过期时间列的西班牙语、巴西葡萄牙语、日语和德语文案
+- fix: |SMTP 代理| 发信时携带 `basic_password` 作为 `x-custom-auth`，修复 Worker 设置 `PASSWORDS` 后 SMTP 发信返回 401 的问题
+- fix: |邮箱| 使用默认 `ADDRESS_REGEX` 时，手动指定的邮箱名（含 API 调用）在过滤前先转为小写，`Alice` 得到 `alice@...` 而不是 `lice@...`；自定义 `ADDRESS_REGEX` 行为不变
+
+### Improvements
+
+- feat: |邮件解析| WASM 解析结果新增 `bodyFormat`，标明邮件自带的正文格式（不含附件），不改变原有正文输出
+- feat: |邮箱| 在管理后台 `Mailbox Management -> Mailboxes` 和用户邮箱列表中为已过期但尚未被定时任务删除的邮箱显示 `已过期（待删除）` 状态标签
+- refactor: |邮件解析| 将后端邮件解析提取为独立公共模块，保持解析行为和 WASM 切换方式不变
+- refactor: |有效期| 提取公共有效期判断与参数校验，移除重复查询和回退包装，创建参数统一为 `expiresAt`，校验日期格式及时区（须为有效日期、在将来且早于 2100 年 UTC），创建响应不再返回 `expires_at`，补字段仅在版本升级时执行
+
+## v1.14.0
 
 ### Features
 
@@ -24,6 +49,10 @@
 
 ### Bug Fixes
 
+- fix: |CI| 单测 Job 超时上限从 5 分钟调整为 15 分钟，给依赖安装预留时间
+- fix: |站点认证| `PASSWORDS` 配置解析失败或不是字符串数组时拒绝访问，保留正常配置和空配置行为，避免误关闭站点密码保护
+- fix: |CI| Webhook UI 测试等待保存和测试请求响应，避免读取空记录或旧请求导致偶发失败
+- fix: |自动更新| 支持可选的 `UPSTREAM_SYNC_TOKEN` 同步 workflow 变更，未配置时保留默认 Token，并声明同步所需的内容写权限
 - fix: |收件箱| 分页请求失败时保留当前邮件，并恢复页码和每页条数
 - fix: |收件箱| 极简模式仅在成功取得邮件后提示刷新成功
 - fix: |邮件阅读| 允许加载远程图片时，Shadow DOM 邮件预览仍会净化 HTML
